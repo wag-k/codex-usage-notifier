@@ -288,9 +288,40 @@ public sealed class RateLimitGmailRetryProcessorTests
         Assert.AreEqual(DeliveryStatus.Expired, result.State.RateLimitNotificationStates.Single().GmailDeliveryStatus);
     }
 
-    /// <summary>リセット完了が同じ新期間を表す場合は1回再試行できることを検証します。</summary>
+    /// <summary>旧版が秒差で別々に記録した失敗と成功が併存しても、成功済みの通知を再送しません。</summary>
     [TestMethod]
-    public async Task ProcessAsync_ResetCompletedSamePeriod_Retries()
+    public async Task ProcessAsync_LegacyDuplicateWarningWithLaterSuccess_DoesNotRetry()
+    {
+        RateLimitWindow window = CreateWeeklyWindow("codex", NowUtc.AddHours(12), 100);
+        RateLimitWindow corrected = CreateWeeklyWindow("codex", NowUtc.AddHours(12).AddSeconds(1), 100);
+        RateLimitNotificationState failed = CreateRetryNotification(
+            window, NowUtc.AddHours(-2), RateLimitNotificationType.LongWindowStandardWarning,
+            RateLimitNotificationStage.Standard);
+        RateLimitNotificationState succeeded = failed with
+        {
+            RecoveryWindowId = RateLimitNotificationPolicy.CreateRecoveryWindowId(corrected, NowUtc),
+            ConditionMetAtUtc = NowUtc.AddHours(-1),
+            GmailDeliveryStatus = DeliveryStatus.Succeeded,
+            GmailFailureKind = GmailDeliveryFailureKind.None,
+            GmailNextRetryAtUtc = null,
+        };
+        TestContext context = CreateContext(CreateState([failed, succeeded]));
+
+        await context.Processor.ProcessAsync(
+            CreateSnapshot(NowUtc, [window]), CreateSettings(windowsEnabled: true), CancellationToken.None);
+
+        Assert.AreEqual(0, context.GmailSender.SendCallCount);
+        Assert.AreEqual(0, context.WindowsSender.SendCount);
+    }
+
+    /// <summary>予定の秒補正では元のリセット完了通知だけを再試行し、1分以上離れた期間では失効させます。</summary>
+    [TestMethod]
+    [DataRow(0, true)]
+    [DataRow(59, true)]
+    [DataRow(-59, true)]
+    [DataRow(60, false)]
+    [DataRow(-60, false)]
+    public async Task ProcessAsync_ResetCompleted_RetriesOnlySamePeriod(int correctionSeconds, bool canRetry)
     {
         RateLimitWindow window = CreateWeeklyWindow("codex", NowUtc.AddDays(7), 95);
         RateLimitNotificationState retry = CreateRetryNotification(
@@ -302,14 +333,17 @@ public sealed class RateLimitGmailRetryProcessorTests
             ResetCompletionReason = RateLimitResetCompletionReason.ResetTimeAdvanced,
         };
         TestContext context = CreateContext(CreateState([retry]));
+        RateLimitWindow current = CreateWeeklyWindow("codex", NowUtc.AddDays(7).AddSeconds(correctionSeconds), 95);
 
         NotificationProcessingResult result = await context.Processor.ProcessAsync(
-            CreateSnapshot(NowUtc, [window]),
+            CreateSnapshot(NowUtc, [current]),
             CreateSettings(windowsEnabled: false),
             CancellationToken.None);
 
-        Assert.AreEqual(1, context.GmailSender.SendCallCount);
-        Assert.AreEqual(DeliveryStatus.Succeeded, result.State.RateLimitNotificationStates.Single().GmailDeliveryStatus);
+        RateLimitNotificationState saved = result.State.RateLimitNotificationStates.Single();
+        Assert.AreEqual(canRetry ? 1 : 0, context.GmailSender.SendCallCount);
+        Assert.AreEqual(canRetry ? DeliveryStatus.Succeeded : DeliveryStatus.Expired, saved.GmailDeliveryStatus);
+        Assert.AreEqual(retry.RecoveryWindowId, saved.RecoveryWindowId);
     }
 
     /// <summary>通知禁止時間中はGmail再試行回数を増加させないことを検証します。</summary>

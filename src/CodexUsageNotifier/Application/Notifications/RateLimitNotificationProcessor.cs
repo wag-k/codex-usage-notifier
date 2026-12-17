@@ -379,7 +379,9 @@ public sealed partial class RateLimitNotificationProcessor
                     currentState.RateLimitNotificationStates,
                     candidate);
                 return settings.WindowsNotificationEnabled
-                    && RateLimitNotificationPolicy.CanAttemptWindows(existing, snapshot.CapturedAtUtc);
+                    && RateLimitNotificationPolicy.CanAttemptWindows(existing, snapshot.CapturedAtUtc)
+                    && !RateLimitNotificationPolicy.HasSuccessfulDelivery(
+                        currentState.RateLimitNotificationStates, candidate, state => state.WindowsDeliveryStatus);
             })
             .ToList();
         if (windowsCandidates.Count == 0)
@@ -503,6 +505,8 @@ public sealed partial class RateLimitNotificationProcessor
                     candidate);
                 return existing is not null
                     && RateLimitNotificationPolicy.CanAttemptGmail(existing, snapshot.CapturedAtUtc)
+                    && !RateLimitNotificationPolicy.HasSuccessfulDelivery(
+                        currentState.RateLimitNotificationStates, candidate, state => state.GmailDeliveryStatus)
                     && existing.ConditionMetAtUtc >= startedAtUtc
                     && existing.ConditionMetAtUtc >= enabledSinceUtc;
             })
@@ -1096,10 +1100,7 @@ public sealed partial class RateLimitNotificationProcessor
                 : CreateNoResetCurrentRecoveryWindowId(window, state.RateLimitRecoveryStates);
             return !windowSetting.ShortWindowRecoveryEnabled
                 || window.RemainingPercent < settings.ShortWindowRecoveryThresholdPercent
-                || !string.Equals(
-                    notification.RecoveryWindowId,
-                    currentRecoveryWindowId,
-                    StringComparison.Ordinal);
+                || !RateLimitNotificationPolicy.IsSameRecoveryWindow(notification.RecoveryWindowId, currentRecoveryWindowId);
         }
 
         if (IsLongWindowWarning(notification.NotificationType))
@@ -1120,10 +1121,7 @@ public sealed partial class RateLimitNotificationProcessor
                 string currentRecoveryWindowId = RateLimitNotificationPolicy.CreateRecoveryWindowId(
                     window,
                     snapshot.CapturedAtUtc);
-                return !string.Equals(
-                    notification.RecoveryWindowId,
-                    currentRecoveryWindowId,
-                    StringComparison.Ordinal);
+                return !RateLimitNotificationPolicy.IsSameRecoveryWindow(notification.RecoveryWindowId, currentRecoveryWindowId);
             }
 
             return notification.ResetCompletionReason != RateLimitResetCompletionReason.UsageDropInference
@@ -1255,10 +1253,7 @@ public sealed partial class RateLimitNotificationProcessor
             ? RateLimitNotificationPolicy.CreateRecoveryWindowId(window, snapshot.CapturedAtUtc)
             : CreateNoResetCurrentRecoveryWindowId(window, state.RateLimitRecoveryStates);
         return currentRecoveryWindowId is not null
-            && !string.Equals(
-                notification.RecoveryWindowId,
-                currentRecoveryWindowId,
-                StringComparison.Ordinal);
+            && !RateLimitNotificationPolicy.IsSameRecoveryWindow(notification.RecoveryWindowId, currentRecoveryWindowId);
     }
 
     /// <summary>通知種別が長期枠のリセット前警告か判定します。</summary>
@@ -1279,7 +1274,9 @@ public sealed partial class RateLimitNotificationProcessor
         ArgumentNullException.ThrowIfNull(notification);
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(settings);
-        if (window.ResetsAtUtc is null)
+        if (window.ResetsAtUtc is null
+            || !RateLimitNotificationPolicy.IsSameRecoveryWindow(
+                notification.RecoveryWindowId, RateLimitNotificationPolicy.CreateRecoveryWindowId(window, nowUtc)))
         {
             return false;
         }
