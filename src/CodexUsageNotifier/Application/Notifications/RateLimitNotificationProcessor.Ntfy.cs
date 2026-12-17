@@ -176,6 +176,8 @@ public sealed partial class RateLimitNotificationProcessor
             RateLimitNotificationState? existing = FindNotificationState(currentState.RateLimitNotificationStates, candidate);
             return existing is not null
                 && RateLimitNotificationPolicy.CanAttemptNtfy(existing, snapshot.CapturedAtUtc)
+                && !RateLimitNotificationPolicy.HasSuccessfulDelivery(
+                    currentState.RateLimitNotificationStates, candidate, state => state.NtfyDeliveryStatus)
                 && existing.ConditionMetAtUtc >= currentState.NtfyDeliveryEnabledSinceUtc
                 && (existing.NtfyTopicGenerationId is null
                     || string.Equals(existing.NtfyTopicGenerationId, topic.GenerationId, StringComparison.Ordinal));

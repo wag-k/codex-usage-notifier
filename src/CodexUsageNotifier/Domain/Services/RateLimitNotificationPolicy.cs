@@ -14,6 +14,7 @@ public static class RateLimitNotificationPolicy
     /// App Serverの秒単位の時刻補正を新しい利用期間と誤認しないために必要な最小進行量です。
     /// </summary>
     private static readonly TimeSpan MinimumResetTimeAdvance = TimeSpan.FromMinutes(1);
+    private const string ResetIdPrefix = "reset:";
     private const double MinimumRecoveryIncreasePoints = 1D;
 
     /// <summary>
@@ -135,10 +136,30 @@ public static class RateLimitNotificationPolicy
         ArgumentNullException.ThrowIfNull(window);
         if (window.ResetsAtUtc is not null)
         {
-            return $"reset:{window.ResetsAtUtc.Value.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}";
+            return $"{ResetIdPrefix}{window.ResetsAtUtc.Value.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}";
         }
 
         return $"observed:{capturedAtUtc.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>
+    /// 保存した予定時刻から前後1分未満の補正は同じ期間とみなします。
+    /// リセット時刻のない回復連番や推定イベントは完全一致だけを許可します。
+    /// </summary>
+    internal static bool IsSameRecoveryWindow(string? savedId, string? currentId)
+    {
+        if (string.Equals(savedId, currentId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return savedId?.StartsWith(ResetIdPrefix, StringComparison.Ordinal) == true
+            && currentId?.StartsWith(ResetIdPrefix, StringComparison.Ordinal) == true
+            && long.TryParse(savedId.AsSpan(ResetIdPrefix.Length), NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out long savedSeconds)
+            && long.TryParse(currentId.AsSpan(ResetIdPrefix.Length), NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out long currentSeconds)
+            && Math.Abs((decimal)savedSeconds - currentSeconds) < (decimal)MinimumResetTimeAdvance.TotalSeconds;
     }
 
     /// <summary>
@@ -186,7 +207,7 @@ public static class RateLimitNotificationPolicy
 
         bool hasExistingNotification = notificationStates.Any(state =>
             HasSameIdentity(state, window)
-            && string.Equals(state.RecoveryWindowId, recoveryWindowId, StringComparison.Ordinal)
+            && IsSameRecoveryWindow(state.RecoveryWindowId, recoveryWindowId)
             && state.NotificationType == RateLimitNotificationType.ShortWindowRecovered
             && state.NotificationStage == RateLimitNotificationStage.Recovered);
         if (!recoveryStarted && !hasExistingNotification)
@@ -459,23 +480,26 @@ public static class RateLimitNotificationPolicy
                         && CanAttemptNtfy(state, nowUtc)))
                 && state.ConditionMetAtUtc >= nowUtc.Subtract(DeferredNotificationMaxAge)
                 && (expectedRecoveryWindowId is null
-                    || string.Equals(
-                        state.RecoveryWindowId,
-                        expectedRecoveryWindowId,
-                        StringComparison.Ordinal)))
+                    || IsSameRecoveryWindow(state.RecoveryWindowId, expectedRecoveryWindowId)))
             .OrderByDescending(state => state.ConditionMetAtUtc)
             .FirstOrDefault();
-        return pending is null
-            ? null
-            : new RateLimitNotificationCandidate
-            {
-                Window = window,
-                RecoveryWindowId = pending.RecoveryWindowId,
-                NotificationType = pending.NotificationType,
-                NotificationStage = pending.NotificationStage,
-                ConditionMetAtUtc = pending.ConditionMetAtUtc,
-                ResetCompletionReason = pending.ResetCompletionReason,
-            };
+        return pending is null ? null : RestoreCandidate(window, pending);
+    }
+
+    /// <summary>初回の期間IDと成立時刻を維持し、配送本文には今回観測した残量と予定時刻を使います。</summary>
+    private static RateLimitNotificationCandidate RestoreCandidate(
+        RateLimitWindow window,
+        RateLimitNotificationState state)
+    {
+        return new RateLimitNotificationCandidate
+        {
+            Window = window,
+            RecoveryWindowId = state.RecoveryWindowId,
+            NotificationType = state.NotificationType,
+            NotificationStage = state.NotificationStage,
+            ConditionMetAtUtc = state.ConditionMetAtUtc,
+            ResetCompletionReason = state.ResetCompletionReason,
+        };
     }
 
     /// <summary>
@@ -496,17 +520,34 @@ public static class RateLimitNotificationPolicy
             return;
         }
 
-        RateLimitNotificationState? existing = notificationStates.FirstOrDefault(state =>
-            HasSameIdentity(state, candidate.Window)
-            && string.Equals(state.RecoveryWindowId, candidate.RecoveryWindowId, StringComparison.Ordinal)
-            && state.NotificationType == candidate.NotificationType
-            && state.NotificationStage == candidate.NotificationStage);
+        RateLimitNotificationState? existing = notificationStates.FirstOrDefault(state => MatchesNotification(state, candidate));
         if ((settings.WindowsNotificationEnabled && CanAttemptWindows(existing, nowUtc))
             || (settings.GmailNotificationEnabled && CanAttemptGmail(existing, nowUtc))
             || (settings.NtfyNotificationEnabled && CanAttemptNtfy(existing, nowUtc)))
         {
-            candidates.Add(candidate);
+            candidates.Add(existing is null ? candidate : RestoreCandidate(candidate.Window, existing));
         }
+    }
+
+    /// <summary>旧版が秒差で分けた記録も含め、指定チャネルに配送済みの通知があるか確認します。</summary>
+    internal static bool HasSuccessfulDelivery(
+        IReadOnlyList<RateLimitNotificationState> states,
+        RateLimitNotificationCandidate candidate,
+        Func<RateLimitNotificationState, DeliveryStatus> selectStatus)
+    {
+        ArgumentNullException.ThrowIfNull(states);
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(selectStatus);
+        return states.Any(state => selectStatus(state) == DeliveryStatus.Succeeded && MatchesNotification(state, candidate));
+    }
+
+    /// <summary>利用枠・種別・段階が一致する場合だけ、予定時刻の補正を考慮して期間を照合します。</summary>
+    private static bool MatchesNotification(RateLimitNotificationState state, RateLimitNotificationCandidate candidate)
+    {
+        return HasSameIdentity(state, candidate.Window)
+            && state.NotificationType == candidate.NotificationType
+            && state.NotificationStage == candidate.NotificationStage
+            && IsSameRecoveryWindow(state.RecoveryWindowId, candidate.RecoveryWindowId);
     }
 
     /// <summary>

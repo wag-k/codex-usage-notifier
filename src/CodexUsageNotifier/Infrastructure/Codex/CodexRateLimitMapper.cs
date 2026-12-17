@@ -25,7 +25,7 @@ internal static class CodexRateLimitMapper
         ArgumentNullException.ThrowIfNull(response);
         List<RateLimitWindow> rateLimits = new();
 
-        if (response.RateLimitsByLimitId is { Count: > 0 })
+        if (response.RateLimitsByLimitId is not null)
         {
             foreach (KeyValuePair<string, CodexRateLimitSnapshot?> pair in
                      response.RateLimitsByLimitId.OrderBy(pair => pair.Key, StringComparer.Ordinal))
@@ -90,7 +90,7 @@ internal static class CodexRateLimitMapper
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentException.ThrowIfNullOrWhiteSpace(limitId);
-        if (window is null)
+        if (window?.UsedPercent is not double usedPercent || !double.IsFinite(usedPercent) || usedPercent < 0)
         {
             return;
         }
@@ -101,8 +101,8 @@ internal static class CodexRateLimitMapper
             LimitName = snapshot.LimitName,
             Position = position,
             Classification = ClassifyDuration(window.WindowDurationMins),
-            UsedPercent = window.UsedPercent,
-            RemainingPercent = 100D - window.UsedPercent,
+            UsedPercent = usedPercent,
+            RemainingPercent = 100D - usedPercent,
             WindowDurationMinutes = ConvertDuration(window.WindowDurationMins),
             ResetsAtUtc = ConvertUnixSeconds(window.ResetsAt),
             PlanType = snapshot.PlanType,

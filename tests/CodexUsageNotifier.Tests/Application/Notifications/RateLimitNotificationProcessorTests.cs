@@ -164,6 +164,70 @@ namespace CodexUsageNotifier.Tests.Application.Notifications;
         }
     }
 
+    /// <summary>残量100%が続き、分境界をまたいで予定が前後しても、各段階は再起動を挟んで1回だけ配送します。</summary>
+    [TestMethod]
+    [DataRow(48, 100, 1)]
+    [DataRow(12, 100, 1)]
+    [DataRow(3, 100, 1)]
+    [DataRow(3, 0, 0)]
+    public async Task ProcessAsync_WeeklyResetSecondsFluctuateAcrossRestarts_DeduplicatesEachChannel(
+        int hours, int remaining, int expected)
+    {
+        DateTimeOffset start = new(2026, 8, 5, 8, 0, 0, TimeSpan.Zero);
+        DateTimeOffset reset = start.AddHours(hours);
+        InMemoryStateRepository repository = new(new ApplicationState { InitialSetupCompleted = true });
+        RecordingWindowsNotificationSender windows = new();
+        StubGmailNotificationSender gmail = new();
+        RecordingNtfySender ntfy = new();
+        int[] offsets = [0, -1, 1, -59, 59, 0];
+        for (int index = 0; index < offsets.Length; index++)
+        {
+            DateTimeOffset now = start.AddMinutes(index);
+            using ApplicationStateStore store = new(repository);
+            RateLimitNotificationProcessor processor = CreateProcessor(
+                store, windows, new MutableTimeProvider(now), CreateAuthenticatedGmail(), gmail, ntfy);
+            RateLimitWindow window = CreateWeeklyWindow(remaining, reset.AddSeconds(offsets[index]));
+            NotificationProcessingResult result = await processor.ProcessAsync(
+                CreateSnapshot(window, now), CreateAllChannelsSettings(), CancellationToken.None);
+
+            Assert.AreEqual(expected, windows.SendCount);
+            Assert.AreEqual(expected, gmail.SendCallCount);
+            Assert.AreEqual(expected, ntfy.SendCount);
+            Assert.AreEqual(expected, result.State.RateLimitNotificationStates.Count);
+            Assert.AreEqual(window.ResetsAtUtc, result.State.LastUsageSnapshot?.WeeklyCandidate?.ResetsAtUtc);
+        }
+    }
+
+    /// <summary>秒補正で保留時の期間や条件成立時刻を更新せず、失敗したntfyだけを期日以降に再試行します。</summary>
+    [TestMethod]
+    public async Task ProcessAsync_WeeklyResetSecondsChangeDuringDeferralAndRetry_KeepsOriginalState()
+    {
+        DateTimeOffset start = new(2026, 8, 5, 6, 0, 0, TimeSpan.Zero);
+        DateTimeOffset reset = start.AddHours(12);
+        using ApplicationStateStore store = new(new InMemoryStateRepository());
+        RecordingWindowsNotificationSender windows = new();
+        StubGmailNotificationSender gmail = new();
+        RecordingNtfySender ntfy = new() { FailuresRemaining = 1 };
+        MutableTimeProvider clock = new(start);
+        RateLimitNotificationProcessor processor = CreateProcessor(
+            store, windows, clock, CreateAuthenticatedGmail(), gmail, ntfy);
+        AppSettings settings = CreateAllChannelsSettings() with { QuietHoursEnabled = true };
+        foreach ((int minutes, int seconds, int attempts) in new[] { (0, 0, 0), (60, -1, 1), (61, 1, 1), (65, 2, 2) })
+        {
+            DateTimeOffset now = start.AddMinutes(minutes);
+            clock.SetUtcNow(now);
+            NotificationProcessingResult result = await processor.ProcessAsync(
+                CreateSnapshot(CreateWeeklyWindow(100, reset.AddSeconds(seconds)), now), settings, CancellationToken.None);
+
+            RateLimitNotificationState state = result.State.RateLimitNotificationStates.Single();
+            Assert.AreEqual(start, state.ConditionMetAtUtc);
+            Assert.AreEqual($"reset:{reset.ToUnixTimeSeconds()}", state.RecoveryWindowId);
+            Assert.AreEqual(Math.Min(1, attempts), windows.SendCount);
+            Assert.AreEqual(Math.Min(1, attempts), gmail.SendCallCount);
+            Assert.AreEqual(attempts, ntfy.SendCount);
+        }
+    }
+
     /// <summary>
     /// 同一取得で複数候補が成立してもWindows通知を1件だけ送り、各候補を成功として保存することを検証します。
     /// </summary>
