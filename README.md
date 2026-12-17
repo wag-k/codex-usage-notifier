@@ -111,7 +111,8 @@ Codex週間枠のリセットが近づいています
 
 - `codex app-server`を本アプリ所有の子プロセスとして起動
 - stdin/stdoutのJSONL形式で`initialize`、`initialized`、`account/rateLimits/read`を実行
-- `rateLimitsByLimitId`の全limitId・全位置を保持し、現在形式がなければ`rateLimits`へフォールバック
+- `rateLimitsByLimitId`の全limitId・全位置を保持し、一覧が省略またはnullの場合だけ`rateLimits`を参照。使用率が欠落した枠は残量100%とみなさず、未観測として扱います。
+- 回復通知は対象枠の残量の変化を知らせます。アカウントで通常の利用が再開できるかどうかは、残量やリセット時刻からは判断できません。
 - `primary`／`secondary`を意味ではなく位置として保持
 - 300分を5時間枠候補、10080分を週間枠候補、それ以外をUnknownとして分類
 - 全利用枠を画面、観測履歴、機密情報を除いた診断ログへ出力

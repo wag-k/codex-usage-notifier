@@ -74,10 +74,10 @@ internal sealed class CodexRateLimitSnapshot
 internal sealed class CodexRateLimitWindow
 {
     /// <summary>
-    /// 使用率を取得または設定します。
+    /// 使用率を取得または設定します。必須値の欠落を実測した0%と区別するため、未取得時はnullです。
     /// </summary>
     [JsonPropertyName("usedPercent")]
-    public double UsedPercent { get; init; }
+    public double? UsedPercent { get; init; }
 
     /// <summary>
     /// ウィンドウ長を分単位で取得または設定します。

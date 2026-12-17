@@ -141,7 +141,7 @@ Phase 1完了時の懸念点1「App Serverのプロセス所有権」と懸念�
 #### 利用枠の識別
 
 1. `rateLimitsByLimitId`が存在する場合は、すべてのlimitIdと、そのprimary・secondaryを保持する。
-2. 現在形式が存在しない場合だけ後方互換用の`rateLimits`を使用する。
+2. `rateLimitsByLimitId`がない場合またはnullの場合だけ後方互換用の`rateLimits`を使用する。空の辞書は空のまま扱う。
 3. `primary`と`secondary`は位置情報として保持し、枠の種類を決定しない。
 4. `windowDurationMins == 300`を5時間枠候補とする。
 5. `windowDurationMins == 10080`を週間枠候補とする。
@@ -152,6 +152,7 @@ Phase 1完了時の懸念点1「App Serverのプロセス所有権」と懸念�
 10. 5時間枠候補が存在しない状態を正常な取得結果として扱う。
 11. FiveHourは短期枠の回復通知、Weeklyは長期枠のリセット前・リセット完了通知に使用する。
 12. Unknownは表示と履歴保存の対象とするが、初期設定では通知対象にしない。
+13. `usedPercent`が欠落、null、負数、非有限値の場合、その枠は未観測とし、残量100%で補わない。同じ応答の正常な枠は保持する。利用枠の残量変化と、アカウントの通常利用可否（`ordinaryUsageAllowed`）は別の情報であり、残量や予定時刻から通常利用の再開は推定しない。
 
 #### 利用枠別通知設定
 

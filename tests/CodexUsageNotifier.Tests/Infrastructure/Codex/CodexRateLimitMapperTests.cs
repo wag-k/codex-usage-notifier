@@ -10,6 +10,50 @@ namespace CodexUsageNotifier.Tests.Infrastructure.Codex;
 [TestClass]
 public sealed class CodexRateLimitMapperTests
 {
+    /// <summary>使用率が未観測の枠を残量100%と誤認せず、同じ応答の正常な枠を保持します。</summary>
+    [TestMethod]
+    [DataRow("{}")]
+    [DataRow("""{ "usedPercent": -1, "windowDurationMins": 300 }""")]
+    [DataRow("""{ "usedPercent": null, "windowDurationMins": 300 }""")]
+    [DataRow("""{ "windowDurationMins": 300, "resetsAt": 1800000000 }""")]
+    public void Map_MissingUsage_DoesNotInventFullQuota(string primary)
+    {
+        CodexRateLimitResponse response = Deserialize($$"""
+            {
+              "ordinaryUsageAllowed": null,
+              "rateLimits": { "primary": { "usedPercent": 0, "windowDurationMins": 300 } },
+              "rateLimitsByLimitId": {
+                "codex": {
+                  "primary": {{primary}},
+                  "secondary": { "usedPercent": 100, "windowDurationMins": 10080, "resetsAt": null },
+                  "individualLimit": { "limit": "unlimited", "remainingPercent": 100 }
+                }
+              }
+            }
+            """);
+
+        UsageSnapshot snapshot = CodexRateLimitMapper.Map(response, UsageCheckTrigger.Scheduled, DateTimeOffset.UnixEpoch);
+
+        Assert.AreEqual(1, snapshot.RateLimits.Count);
+        Assert.IsNull(snapshot.FiveHourCandidate);
+        Assert.AreEqual(0D, snapshot.WeeklyCandidate?.RemainingPercent);
+        Assert.IsNull(snapshot.WeeklyCandidate?.ResetsAtUtc);
+    }
+
+    /// <summary>複数枠の一覧が空の場合も、互換用の値を観測済みの利用枠として復活させません。</summary>
+    [TestMethod]
+    public void Map_EmptyCurrentBuckets_DoesNotUseLegacyMirror()
+    {
+        CodexRateLimitResponse response = Deserialize("""
+            { "rateLimitsByLimitId": {},
+              "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 0, "windowDurationMins": 300 } } }
+            """);
+
+        UsageSnapshot snapshot = CodexRateLimitMapper.Map(response, UsageCheckTrigger.Manual, DateTimeOffset.UnixEpoch);
+
+        Assert.AreEqual(0, snapshot.RateLimits.Count);
+    }
+
     /// <summary>予備枠が辞書順で先行しても通常週間枠と通知補助残量を選ぶことを検証します。</summary>
     [TestMethod]
     public void Map_ReservePrecedesCodex_SelectsCodexWeekly()
